@@ -946,7 +946,9 @@ bool ScreenCapturerWin::StartPreferredBackend(int monitor_index, ScreenCaptureMe
       continue;
     }
     if (!running_.load(std::memory_order_relaxed)) return false;
-    // A fresh DXGI cycle has no pending WGC failure to recover from.
+    // A fresh DXGI cycle has no pending WGC failure to recover from. Do this
+    // only when DXGI is actually selected: a recovery starting after DXGI
+    // skips that entry while searching for the next backend.
     if (method == ScreenCaptureMethod::Dxgi)
       dxgi_embedded_cursor_retry_pending_ = false;
     if (method == ScreenCaptureMethod::Gdi &&
@@ -1615,8 +1617,12 @@ void ScreenCapturerWin::CheckCaptureProgress(ULONGLONG now) {
       // A live switch can change both the target and its required fallback.
       std::lock_guard lock(impl_mutex_);
       if (fallback_requested && dxgi->RequestedFallback() != fallback) return;
-      if (dxgi->CursorFreeFallbackRequested() && !web_cursor_frames_)
+      // web_cursor_frames_ denotes support, not an active Web viewer. Only
+      // an active Web session needs the primary stream to stay cursor-free.
+      if (dxgi->CursorFreeFallbackRequested() && !show_cursor_.load()) {
         dxgi_embedded_cursor_retry_pending_ = true;
+        LOG_INFO("Windows capturer: allowing embedded DXGI cursor for native viewers");
+      }
       ApplyDxgiFallback(fallback);
       monitor = monitor_index_.load(std::memory_order_relaxed);
     }
