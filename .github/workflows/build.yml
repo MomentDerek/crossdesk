@@ -103,6 +103,7 @@ jobs:
           echo "Desktop version: ${VERSION_NUM}"
 
   build-linux:
+    if: false # Temporary CI-only Windows diagnostic build.
     name: Build Linux (${{ matrix.arch }})
     needs: prepare-version
     runs-on: ${{ matrix.runner }}
@@ -227,6 +228,7 @@ jobs:
 
   # macOS
   build-macos:
+    if: false # Temporary CI-only Windows diagnostic build.
     name: Build on macOS
     needs: prepare-version
     runs-on: ${{ matrix.runner }}
@@ -400,6 +402,7 @@ jobs:
 
   # iOS (also available as a standalone workflow)
   build-ios:
+    if: false # Temporary CI-only Windows diagnostic build.
     name: Build iOS
     uses: ./.github/workflows/build-ios.yml
     with:
@@ -409,6 +412,7 @@ jobs:
 
   # Android (also available as a standalone workflow)
   build-android:
+    if: false # Temporary CI-only Windows diagnostic build.
     name: Build Android
     uses: ./.github/workflows/build-android.yml
     with:
@@ -425,11 +429,8 @@ jobs:
       matrix:
         include:
           - arch: x64
-            cuda: "true"
-            cache: intel
-          - arch: x86
             cuda: "false"
-            cache: x86
+            cache: intel
     runs-on: windows-2022
     env:
       VERSION_NUM: ${{ needs.prepare-version.outputs.version }}
