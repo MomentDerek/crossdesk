@@ -49,6 +49,11 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   void SetCursorCapture(bool enabled) {
     show_cursor_.store(enabled, std::memory_order_relaxed);
   }
+  // Used only after WGC cannot provide cursor-free capture. DXGI then publishes
+  // its embedded pointer and the frame metadata suppresses the separate cursor.
+  void SetAllowEmbeddedCursorFallback(bool enabled) {
+    allow_embedded_cursor_fallback_.store(enabled, std::memory_order_relaxed);
+  }
 
   int Pause(int monitor_index) override;
   int Resume(int monitor_index) override;
@@ -57,6 +62,9 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   int ResetToInitialMonitor() override;
 
   ScreenCaptureMethod RequestedFallback() const { return requested_fallback_.load(); }
+  bool CursorFreeFallbackRequested() const {
+    return cursor_free_fallback_requested_.load(std::memory_order_relaxed);
+  }
 
   // Rebuild the selected output on the capture thread, never on the caller.
   void RequestTopologyRefresh() { topology_refresh_requested_.store(true); }
@@ -109,6 +117,8 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   std::unique_ptr<HdrToneMapper> hdr_tone_mapper_;
   float hdr_white_scale_ = 0;
   std::atomic<ScreenCaptureMethod> requested_fallback_{ScreenCaptureMethod::Auto};
+  std::atomic<bool> cursor_free_fallback_requested_{false};
+  std::atomic<bool> allow_embedded_cursor_fallback_{false};
   Microsoft::WRL::ComPtr<WmfCaptureDemand> wmf_demand_;
   DXGI_MODE_ROTATION rotation_ = DXGI_MODE_ROTATION_IDENTITY;
   std::atomic<int> display_refresh_hz_{0};

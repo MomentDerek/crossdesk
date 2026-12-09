@@ -394,6 +394,7 @@ void ScreenCapturerDxgi::ReleaseDuplication() {
   hdr_white_scale_ = 0;
   display_refresh_hz_.store(0, std::memory_order_relaxed);
   requested_fallback_ = ScreenCaptureMethod::Auto;
+  cursor_free_fallback_requested_.store(false, std::memory_order_relaxed);
   wmf_demand_.Reset();
   readback_ = {};
   read_slot_ = pending_readbacks_ = 0;
@@ -561,6 +562,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
   uint64_t cached_generation = 0;
   auto next_topology_check = std::chrono::steady_clock::now();
   unsigned acquire_failures = 0;
+  bool logged_embedded_cursor_fallback = false;
   auto cursor_revision = SharedDxgiCursorState().CursorVisibilityRevision();
   while (running_) {
     if (paused_) {
@@ -854,6 +856,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
     if (cursor_probe_deadline && last_sample >= *cursor_probe_deadline &&
         (hr == DXGI_ERROR_WAIT_TIMEOUT || (SUCCEEDED(hr) && !frame_info.LastPresentTime.QuadPart))) {
       LOG_INFO("DXGI: no confirmed cursor-free desktop before timeout on monitor {}", frame_monitor);
+      cursor_free_fallback_requested_.store(true, std::memory_order_relaxed);
       request_wgc_fallback();
       continue;
     }
@@ -915,28 +918,36 @@ void ScreenCapturerDxgi::CaptureLoop() {
 
     const auto cursor = read_cursor();
     if (!show_cursor_.load(std::memory_order_relaxed) && cursor.already_embedded) {
-      if (!software_cursor_output_ && !separate_pointer_visible_.has_value()) {
-        if (!cursor_probe_deadline) {
-          cursor_probe_deadline = last_sample + std::chrono::milliseconds(500);
-          LOG_DEBUG("DXGI: waiting for pointer-plane metadata on monitor {}", frame_monitor);
-        }
-        if (last_sample < *cursor_probe_deadline) {
-          pending_readbacks_ = 0;
-          cached_frame_valid = false;
-          if (FAILED(ReleaseAcquiredFrame())) {
-            ReleaseDuplication();
-            next_topology_check = CaptureFramePacer::Clock::now();
+      if (!allow_embedded_cursor_fallback_.load(std::memory_order_relaxed)) {
+        if (!software_cursor_output_ && !separate_pointer_visible_.has_value()) {
+          if (!cursor_probe_deadline) {
+            cursor_probe_deadline = last_sample + std::chrono::milliseconds(500);
+            LOG_DEBUG("DXGI: waiting for pointer-plane metadata on monitor {}", frame_monitor);
           }
-          last_outcome = DxgiAcquireOutcome::kPresented;
-          continue;
+          if (last_sample < *cursor_probe_deadline) {
+            pending_readbacks_ = 0;
+            cached_frame_valid = false;
+            if (FAILED(ReleaseAcquiredFrame())) {
+              ReleaseDuplication();
+              next_topology_check = CaptureFramePacer::Clock::now();
+            }
+            last_outcome = DxgiAcquireOutcome::kPresented;
+            continue;
+          }
         }
+        // DXGI cannot remove a software pointer. Do not publish this texture or
+        // queue it for an idle repeat. WGC can explicitly exclude the pointer.
+        LOG_INFO("DXGI: requesting cursor-free capture for monitor {}", frame_monitor);
+        cursor_free_fallback_requested_.store(true, std::memory_order_relaxed);
+        last_outcome = DxgiAcquireOutcome::kError;
+        request_wgc_fallback();
+        continue;
       }
-      // DXGI cannot remove a software pointer. Do not publish this texture or
-      // queue it for an idle repeat. WGC can explicitly exclude the pointer.
-      LOG_INFO("DXGI: requesting cursor-free capture for monitor {}", frame_monitor);
-      last_outcome = DxgiAcquireOutcome::kError;
-      request_wgc_fallback();
-      continue;
+      if (!logged_embedded_cursor_fallback) {
+        LOG_WARN("DXGI: WGC cursor-free capture unavailable; publishing the "
+                 "embedded cursor on monitor {}", frame_monitor);
+        logged_embedded_cursor_fallback = true;
+      }
     }
     cursor_probe_deadline.reset();
     ID3D11Texture2D* sdr_texture = acquired_tex.Get();

@@ -901,8 +901,8 @@ bool ScreenCapturerWin::PrepareBackend(std::unique_ptr<ScreenCapturer> candidate
     ret = candidate->Start(capture_cursor);
   }
   if (ret != 0) {
-    LOG_WARN("Windows capturer: {} initialization/start failed (ret={})", name,
-             ret);
+    LOG_WARN("Windows capturer: {} initialization/start failed (ret={}, "
+             "hr=0x{:08X})", name, ret, static_cast<uint32_t>(ret));
     if (auto* dxgi = dynamic_cast<ScreenCapturerDxgi*>(candidate.get()))
       ApplyDxgiFallback(dxgi->RequestedFallback());
     candidate->Destroy();
@@ -946,6 +946,18 @@ bool ScreenCapturerWin::StartPreferredBackend(int monitor_index, ScreenCaptureMe
       continue;
     }
     if (!running_.load(std::memory_order_relaxed)) return false;
+    // A fresh DXGI cycle has no pending WGC failure to recover from.
+    if (method == ScreenCaptureMethod::Dxgi)
+      dxgi_embedded_cursor_retry_pending_ = false;
+    if (method == ScreenCaptureMethod::Gdi &&
+        dxgi_embedded_cursor_retry_pending_) {
+      dxgi_embedded_cursor_retry_pending_ = false;
+      LOG_WARN("Windows capturer: WGC could not replace DXGI; retrying DXGI "
+               "with its embedded cursor before GDI");
+      auto dxgi = std::make_unique<ScreenCapturerDxgi>(&capture_frame_rate_);
+      dxgi->SetAllowEmbeddedCursorFallback(true);
+      if (PrepareBackend(std::move(dxgi), monitor_index, true)) return true;
+    }
     if (PrepareBackend(CreateCaptureBackend(method, capture_frame_rate_), monitor_index, true))
       return true;
   }
@@ -974,6 +986,7 @@ int ScreenCapturerWin::Start(bool show_cursor) {
 
   show_cursor_.store(show_cursor, std::memory_order_relaxed);
   applied_show_cursor_ = show_cursor;
+  dxgi_embedded_cursor_retry_pending_ = false;
   SharedCapturedCursorState().Reset();
   paused_.store(false, std::memory_order_relaxed);
   invalid_stream_id_logged_.store(false, std::memory_order_relaxed);
@@ -1602,6 +1615,8 @@ void ScreenCapturerWin::CheckCaptureProgress(ULONGLONG now) {
       // A live switch can change both the target and its required fallback.
       std::lock_guard lock(impl_mutex_);
       if (fallback_requested && dxgi->RequestedFallback() != fallback) return;
+      if (dxgi->CursorFreeFallbackRequested() && !web_cursor_frames_)
+        dxgi_embedded_cursor_retry_pending_ = true;
       ApplyDxgiFallback(fallback);
       monitor = monitor_index_.load(std::memory_order_relaxed);
     }

@@ -261,12 +261,14 @@ int WgcSessionImpl::StartCaptureLocked(bool show_cursor) {
     is_running_ = true;
     return 0;
   } catch (const winrt::hresult_error& error) {
+    const auto hr = static_cast<int>(error.code().value);
     LOG_ERROR("WGC: start capture failed, hr=0x{:08X}, thread={}",
-              static_cast<uint32_t>(error.code().value), GetCurrentThreadId());
-    return 86;
+              static_cast<uint32_t>(hr), GetCurrentThreadId());
+    return hr;
   } catch (...) {
-    LOG_ERROR("AE_WGC_CREATE_CAPTURER_FAILED");
-    return 86;
+    LOG_ERROR("WGC: start capture failed with an unknown exception, hr=0x{:08X}",
+              static_cast<uint32_t>(E_FAIL));
+    return static_cast<int>(E_FAIL);
   }
 }
 
@@ -547,8 +549,9 @@ int WgcSessionImpl::InitializeLocked() {
     else
       capture_item_ = CreateCaptureItemForMonitor(target_.hmonitor);
     if (!capture_item_) {
-      LOG_ERROR("WGC: create capture item returned null");
-      return 86;
+      LOG_ERROR("WGC: create capture item returned null, hr=0x{:08X}",
+                static_cast<uint32_t>(E_FAIL));
+      return static_cast<int>(E_FAIL);
     }
 
     // Set up
@@ -557,11 +560,14 @@ int WgcSessionImpl::InitializeLocked() {
     d3d11_device->GetImmediateContext(d3d11_device_context_.put());
 
   } catch (const winrt::hresult_error& error) {
+    const auto hr = static_cast<int>(error.code().value);
     LOG_ERROR("WGC: initialize capture failed, hr=0x{:08X}, thread={}",
-              static_cast<uint32_t>(error.code().value), GetCurrentThreadId());
-    return 86;
+              static_cast<uint32_t>(hr), GetCurrentThreadId());
+    return hr;
   } catch (...) {
-    return 86;
+    LOG_ERROR("WGC: initialize capture failed with an unknown exception, "
+              "hr=0x{:08X}", static_cast<uint32_t>(E_FAIL));
+    return static_cast<int>(E_FAIL);
   }
 
   is_initialized_ = true;

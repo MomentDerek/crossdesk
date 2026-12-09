@@ -121,6 +121,9 @@ class ScreenCapturerWin : public ScreenCapturer {
   ULONGLONG next_idle_display_probe_ = 0;
   ULONGLONG last_display_probe_tick_ = 0;
   ULONGLONG last_capture_retry_tick_ = 0;
+  // After a cursor-free DXGI -> WGC switch fails, prefer DXGI with its
+  // embedded pointer over the CPU GDI backend. Management thread only.
+  bool dxgi_embedded_cursor_retry_pending_ = false;
   HeadlessRecovery headless_recovery_;
   bool prefer_closed_panel_gdi_ = false;
   // Recovery resumes after the active backend in the order used to start it.
