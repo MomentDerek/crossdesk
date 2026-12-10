@@ -234,6 +234,13 @@ void ControllerSession::Tick() {
       }
       if (e.code == MiniRtcSignalClosed || e.code == MiniRtcSignalServerClosed ||
           e.code == MiniRtcSignalReconnecting || server_restart) {
+        // Signaling is only needed to establish the peer connection. A
+        // transient WebSocket outage must not tear down an active P2P media
+        // session; ICE/connection status remains the authority after connect.
+        if (state_ == "connected") {
+          WriteControllerDiagnostic("Signaling interrupted after connect; keeping media session alive");
+          continue;
+        }
         Fail(server_restart ? "server_restarting" : "signaling_disconnected");
         break;
       }
