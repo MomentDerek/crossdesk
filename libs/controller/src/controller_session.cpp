@@ -109,7 +109,8 @@ MiniRtcParams ControllerSession::Parameters() {
   p.on_net_status_report = Network;
   p.on_receive_data_buffer = Data;
   p.on_receive_video_frame = Video;
-  p.on_receive_encoded_video = EncodedVideo;
+  if (options_.enable_encoded_video)
+    p.on_receive_encoded_video = EncodedVideo;
   p.on_receive_audio_buffer = Audio;
   p.user_id = "cli";
   p.user_data = this;

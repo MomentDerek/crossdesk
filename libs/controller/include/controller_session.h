@@ -63,6 +63,7 @@ struct SessionOptions {
   int preview_width = 1920, preview_height = 1080;
   int quality = 2, max_bitrate_bps = 6000000;
   bool hardware_acceleration = false;
+  bool enable_encoded_video = true;
   std::string video_codec = "h264";
   std::chrono::seconds timeout{30};
   std::string diagnostic_directory;

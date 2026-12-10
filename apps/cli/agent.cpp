@@ -969,6 +969,7 @@ private:
         decode_path_ = path;
         decoder_ = decoder;
         options_.hardware_acceleration = decoder != "software";
+        options_.enable_encoded_video = path == "browser";
         options_.video_codec = codec;
         options_.quality = Number(j, "quality", 0, 2, options_.quality);
         auto password = Password();
