@@ -99,7 +99,8 @@ MiniRtcParams ControllerSession::Parameters() {
   p.turn_mode = MiniRtcTurnAutoUdpTcp;
   p.enable_srtp = true;
   p.video_content_type = MiniRtcVideoContentType::ScreenContent;
-  p.video_quality = MiniRtcVideoQualityLow;
+  p.video_quality = static_cast<MiniRtcVideoQuality>(
+      std::clamp(options_.quality, 0, 2));
   p.video_frame_rate = 30;
   p.video_degradation_preference =
       MiniRtcVideoDegradationPreference::MaintainResolution;
@@ -167,12 +168,15 @@ void ControllerSession::Connect(SessionOptions options, std::string device,
   InitializeControllerDiagnostics(options_.log_directory);
   WriteControllerDiagnostic("Session registering");
   auto p = Parameters();
+  const auto video_codec = options_.video_codec == "h265"
+                                ? MiniRtcVideoCodec::H265
+                                : MiniRtcVideoCodec::H264;
   if (options_.network_proxy.empty()) {
-    peer_ = MiniRtcCreatePeer(&p);
+    peer_ = MiniRtcCreatePeerWithVideoCodec(&p, nullptr, video_codec);
   } else {
     MiniRtcNetworkProxy proxy{sizeof(proxy), MiniRtcNetworkProxyVersion, options_.network_proxy.c_str(),
         options_.proxy_username.c_str(), options_.proxy_password.c_str()};
-    peer_ = MiniRtcCreatePeerWithNetworkProxy(&p, nullptr, MiniRtcVideoCodec::H264, &proxy);
+    peer_ = MiniRtcCreatePeerWithNetworkProxy(&p, nullptr, video_codec, &proxy);
   }
   if (!peer_) {
     Fail("media_initialization_failed");

@@ -273,6 +273,7 @@ def main():
     parser.add_argument("--server", default="crossdesk.momincong.com")
     parser.add_argument("--port", type=int, default=443)
     parser.add_argument("--quality", default="high")
+    parser.add_argument("--codec", choices=["h264", "h265"], default="h264")
     parser.add_argument("--duration", type=float, default=30)
     parser.add_argument("--request-timeout", type=float, default=15)
     parser.add_argument("--mode", choices=["observe", "control"], default="observe")
@@ -302,6 +303,8 @@ def main():
             display=0,
             decode_path="minirtc",
             decoder="auto",
+            codec=args.codec,
+            quality={"low": 0, "medium": 1, "high": 2}[args.quality],
         )
         if "error" in connect:
             raise RuntimeError(connect["error"])

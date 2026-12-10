@@ -944,7 +944,7 @@ private:
         throw std::invalid_argument("HELLO_REQUIRED");
       if (method == "connect") {
         Fields(j, {"id", "method", "device", "display", "mode",
-                    "decode_path", "decoder"});
+                    "decode_path", "decoder", "codec", "quality"});
         if (connected_once_)
           throw std::invalid_argument("NEW_PROCESS_REQUIRED");
         const auto device = String(j, "device", 9);
@@ -962,9 +962,15 @@ private:
         if ((path != "browser" && path != "minirtc") ||
             (decoder != "auto" && decoder != "software"))
           throw std::invalid_argument("INVALID_VIDEO_CONFIG");
+        const auto codec = j.contains("codec")
+                               ? String(j, "codec", 8) : "h264";
+        if (codec != "h264" && codec != "h265")
+          throw std::invalid_argument("INVALID_CODEC");
         decode_path_ = path;
         decoder_ = decoder;
         options_.hardware_acceleration = decoder != "software";
+        options_.video_codec = codec;
+        options_.quality = Number(j, "quality", 0, 2, options_.quality);
         auto password = Password();
         connected_once_ = true;
         paused_ = false;
