@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <frame_image.h>
 #include <future>
@@ -21,6 +22,9 @@ using Ms = std::chrono::milliseconds;
 constexpr size_t kMaxResponse = 4 * 1024 * 1024;
 int64_t Age(Clock::time_point queued) {
   return std::chrono::duration_cast<Ms>(Clock::now() - queued).count();
+}
+double TimestampDeltaMs(uint64_t start_us, uint64_t end_us) {
+  return static_cast<double>(end_us - start_us) / 1000.0;
 }
 class Responses {
 public:
@@ -221,6 +225,23 @@ private:
     result["action_sequence_protocol"] = "sequence/1";
     result["wait_after_frame_supported"] = true;
     result["frame_age_ms"] = frame_ ? json(Age(frame_->queued)) : json(nullptr);
+    if (frame_ && frame_->captured_us) {
+      const uint64_t now_us = session_.SystemTimeMicros();
+      json timing = json::object();
+      if (now_us >= frame_->captured_us)
+        timing["capture_to_status_ms"] =
+            TimestampDeltaMs(frame_->captured_us, now_us);
+      if (frame_->received_us && frame_->received_us >= frame_->captured_us)
+        timing["capture_to_receive_ms"] =
+            TimestampDeltaMs(frame_->captured_us, frame_->received_us);
+      if (frame_->decoded_us && frame_->decoded_us >= frame_->received_us)
+        timing["receive_to_decode_ms"] =
+            TimestampDeltaMs(frame_->received_us, frame_->decoded_us);
+      if (frame_->decoded_us && now_us >= frame_->decoded_us)
+        timing["decode_to_status_ms"] =
+            TimestampDeltaMs(frame_->decoded_us, now_us);
+      result["video_timing"] = std::move(timing);
+    }
     result["source_size"] =
         frame_ ? json{{"width", frame_->width}, {"height", frame_->height}}
                : json(nullptr);
@@ -430,6 +451,47 @@ private:
         preview_ = json();
       }
       frame_ = std::make_shared<DecodedFrame>(std::move(*f));
+      if (frame_->captured_us && frame_->received_us >= frame_->captured_us &&
+          frame_->decoded_us >= frame_->received_us) {
+        const uint64_t now_us = session_.SystemTimeMicros();
+        const double capture_receive_ms =
+            TimestampDeltaMs(frame_->captured_us, frame_->received_us);
+        const double receive_decode_ms =
+            TimestampDeltaMs(frame_->received_us, frame_->decoded_us);
+        const double capture_decode_ms =
+            TimestampDeltaMs(frame_->captured_us, frame_->decoded_us);
+        if (capture_decode_ms >= 0 && capture_decode_ms <= 5000 &&
+            now_us >= frame_->decoded_us) {
+          const double decode_take_ms =
+              TimestampDeltaMs(frame_->decoded_us, now_us);
+          timing_frames_++;
+          timing_capture_receive_sum_ += capture_receive_ms;
+          timing_receive_decode_sum_ += receive_decode_ms;
+          timing_capture_decode_sum_ += capture_decode_ms;
+          timing_decode_take_sum_ += decode_take_ms;
+          timing_capture_take_max_ = std::max(
+              timing_capture_take_max_, capture_decode_ms + decode_take_ms);
+        }
+      }
+      if (Age(frame_timing_log_) >= 5000 && timing_frames_) {
+        std::fprintf(
+            stderr,
+            "HEADLESS_TIMING frames=%llu capture_to_receive_avg_ms=%.2f "
+            "receive_to_decode_avg_ms=%.2f capture_to_decode_avg_ms=%.2f "
+            "decode_to_take_avg_ms=%.2f capture_to_take_max_ms=%.1f\n",
+            static_cast<unsigned long long>(timing_frames_),
+            timing_capture_receive_sum_ / timing_frames_,
+            timing_receive_decode_sum_ / timing_frames_,
+            timing_capture_decode_sum_ / timing_frames_,
+            timing_decode_take_sum_ / timing_frames_,
+            timing_capture_take_max_);
+        std::fflush(stderr);
+        timing_frames_ = 0;
+        timing_capture_receive_sum_ = timing_receive_decode_sum_ = 0;
+        timing_capture_decode_sum_ = timing_decode_take_sum_ = 0;
+        timing_capture_take_max_ = 0;
+        frame_timing_log_ = Clock::now();
+      }
     }
     if (frame_ && frame_->generation != session_.Generation()) {
       frame_.reset();
@@ -1246,6 +1308,11 @@ private:
   uint64_t human_epoch_ = 0;
   uint64_t epoch_ = 0, observation_sequence_ = 0;
   std::shared_ptr<DecodedFrame> frame_;
+  Clock::time_point frame_timing_log_ = Clock::now();
+  uint64_t timing_frames_ = 0;
+  double timing_capture_receive_sum_ = 0, timing_receive_decode_sum_ = 0;
+  double timing_capture_decode_sum_ = 0, timing_decode_take_sum_ = 0;
+  double timing_capture_take_max_ = 0;
   std::deque<Observation> observations_;
   std::deque<Capture> captures_;
   std::deque<FrameWait> frame_waits_;

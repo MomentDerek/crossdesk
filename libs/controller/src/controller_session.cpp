@@ -557,6 +557,11 @@ bool ControllerSession::Text(const std::string &text) {
 std::optional<DecodedFrame> ControllerSession::TakeFrame(DecodedFrame *recycle) {
   return frames_.Take(recycle);
 }
+uint64_t ControllerSession::SystemTimeMicros() const {
+  if (!peer_) return 0;
+  const int64_t now_us = MiniRtcGetSystemTimeMicros(peer_);
+  return now_us > 0 ? static_cast<uint64_t>(now_us) : 0;
+}
 json ControllerSession::Status() const {
   json ds = json::array();
   for (size_t i = 0; i < displays_.size(); ++i)

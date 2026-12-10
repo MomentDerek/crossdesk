@@ -48,7 +48,10 @@ bool LatestFrame::Submit(const MiniRtcVideoFrame &f, uint64_t generation) {
                      generation,
                      ++received_,
                      std::chrono::steady_clock::now(),
-                     std::move(spare_)};
+                     std::move(spare_),
+                     f.captured_timestamp,
+                     f.received_timestamp,
+                     f.decoded_timestamp};
   // Keep a valid pending frame until the replacement has been copied.
   if (pending_) {
     spare_.swap(pending_->nv12);

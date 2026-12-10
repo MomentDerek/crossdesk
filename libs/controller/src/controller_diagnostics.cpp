@@ -19,6 +19,14 @@ std::string DiagnosticEvent(const MiniRtcLogRecord &message) {
   const std::string_view text(message.message, message.message_size);
   if (source == "client_diagnostics.cpp" && text == "Reset corrupt signaling diagnostic ID")
     return std::string(text);
+  // Temporary local latency instrumentation for the headless benchmark.
+  if (source == "rtp_video_receiver.cpp" ||
+      source == "ice_transport_controller.cpp" ||
+      source == "video_toolbox_decoder.mm" ||
+      source == "video_channel_send.cpp")
+    return std::string(text);
+  if (source == "ice_transport.cpp" && text.rfind("Transport timing", 0) == 0)
+    return std::string(text);
   if (source == "ws_client.cpp") {
     if (text == "WebSocket connection opened") return std::string(text);
     // These call sites contain library category names, numeric codes and retry

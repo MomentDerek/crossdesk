@@ -37,6 +37,9 @@ struct DecodedFrame {
   uint64_t generation = 0, frame_id = 0;
   std::chrono::steady_clock::time_point queued;
   std::vector<uint8_t> nv12;
+  uint64_t captured_us = 0;
+  uint64_t received_us = 0;
+  uint64_t decoded_us = 0;
 };
 // One replaceable pending picture; Take transfers ownership to the consumer.
 // Callback memory is copied synchronously. Native descriptors never escape.
@@ -101,6 +104,8 @@ public:
   bool InputAcknowledged() const { return remote_capabilities_.value("input_ack", nlohmann::json{}) == true; }
   std::optional<DecodedFrame> TakeFrame(DecodedFrame *recycle = nullptr);
   nlohmann::json Status() const;
+  // MiniRTC clock used by captured/received/decoded timestamps.
+  uint64_t SystemTimeMicros() const;
   bool Connected() const { return state_ == "connected"; }
   bool ControlEnabled() const { return control_; }
   bool PreviewAccepted() const { return preview_accepted_; }
