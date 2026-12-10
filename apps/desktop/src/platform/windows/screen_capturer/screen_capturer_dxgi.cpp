@@ -620,8 +620,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
     // An IDD can bake the pointer into the last desktop texture. Retire that
     // cached texture when the user helper hides/restores the system cursor;
     // pointer-only updates must not keep replaying its old image.
-    const bool refresh = topology_refresh_requested_.exchange(false) ||
-                         revision != cursor_revision;
+    const bool topology_refresh = topology_refresh_requested_.exchange(false);
+    const bool cursor_visibility_changed = revision != cursor_revision;
+    const bool refresh = topology_refresh || cursor_visibility_changed;
     cursor_revision = revision;
     bool remap_hdr = false;
     if (refresh || now >= next_topology_check) {
@@ -632,7 +633,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
           selected >= 0 && selected < static_cast<int>(outputs_.size())
               ? ReadHdrWhiteScale(outputs_[selected].Get()) : 0;
       const bool hdr_changed = (hdr_white_scale_ > 0) != (white_scale > 0);
-      if (changed || refresh || hdr_changed ||
+      if (changed || topology_refresh || hdr_changed ||
           (!duplication_ && RequestedFallback() == ScreenCaptureMethod::Auto)) {
         cached_frame_valid = false;
         last_sample = {};
@@ -645,6 +646,16 @@ void ScreenCapturerDxgi::CaptureLoop() {
           callback_(nullptr, ScreenCapturer::kDisplayTopologyChanged,
                     0, 0, "", nullptr);
         continue;
+      }
+      if (cursor_visibility_changed) {
+        // Cursor suppression only invalidates the cached desktop image. Do not
+        // retire the D3D device/duplication: doing so recreates the encoder and
+        // forces parameter-set/keyframe churn on every cursor ownership update.
+        LOG_INFO("DXGI: cursor visibility changed; retaining duplication");
+        cached_frame_valid = false;
+        cached_gpu.Reset();
+        cached_cpu.reset();
+        last_outcome = DxgiAcquireOutcome::kNone;
       }
       remap_hdr = white_scale != hdr_white_scale_ && hdr_tone_mapper_ &&
                   (cached_frame_valid || pending_readbacks_);

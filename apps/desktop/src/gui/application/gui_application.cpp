@@ -6120,11 +6120,14 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
   }
   stream->set_stats_connection_latency(UiText(connection_latency));
   if (refresh_latency) {
-    LOG_DEBUG("Latency stats: remote={} video_ms={} video_samples={} video_endpoint={} "
+    LOG_INFO("Latency stats: remote={} video_ms={} video_samples={} video_endpoint={} "
+              "callback_to_present_ms={} commit_to_present_ms={} "
               "rtt_raw_ms={} rtt_display_ms={}",
               props->remote_id_, latency ? latency->average_ms : -1,
               latency ? latency->samples : 0,
               !latency ? "unavailable" : latency->estimated ? "estimated" : "presented",
+              latency ? latency->callback_to_present_ms : -1,
+              latency ? latency->commit_to_present_ms : -1,
               net.rtt_ms,
               display_rtt.value_or(-1));
   }

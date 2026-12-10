@@ -178,8 +178,15 @@ bool DetectHeadlessDesktop(bool capture_stalled = false,
     return true;
   }
   const auto probe = ProbeDisplayPresence();
-  if (prefer_gdi)
+  if (prefer_gdi) {
     *prefer_gdi = PreferGdiForClosedPanel(probe, lid.Closed(), *prefer_gdi);
+    char force_dxgi[2] = {};
+    if (GetEnvironmentVariableA("CROSSDESK_CLOSED_PANEL_DXGI", force_dxgi,
+                                sizeof(force_dxgi)) > 0 &&
+        force_dxgi[0] == '1') {
+      *prefer_gdi = false;
+    }
+  }
   const auto presence = ClassifyDisplayPresence(probe, capture_stalled);
   // Sessions probe repeatedly; report transitions rather than every probe.
   static std::atomic<int> last_logged{-1};

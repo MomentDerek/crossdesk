@@ -45,7 +45,7 @@ inline void LogVideoFrameDiagnostics(
   // Stages describe events in this window, so a frame may cross a boundary.
   // Native GPU completions and actual presentations remain separate counts.
   // Drawable waits cover committed frames only, excluding nil/idle outcomes.
-  LOG_DEBUG("Video frame pipeline: remote={} display={} window_ms={} final={} "
+  LOG_INFO("Video frame pipeline: remote={} display={} window_ms={} final={} "
             "received={} accepted={} replaced={} busy={} committed={} "
             "gpu_completed={} presented={} render_ticks={} "
             "timer_late_avg_ms={} timer_late_max_ms={} "
@@ -81,7 +81,7 @@ inline void LogVideoFrameDiagnostics(
   const auto& pre_submit = pipeline.receive_to_accept;
   const auto& replaced = pipeline.pending_at_replace;
   const auto& committed = pipeline.pending_at_commit;
-  LOG_DEBUG("Video frame cadence: remote={} display={} window_ms={} final={} "
+  LOG_INFO("Video frame cadence: remote={} display={} window_ms={} final={} "
             "scheduler_ticks={} skipped_deadlines={} scheduler_late_avg_ms={} "
             "scheduler_late_max_ms={} arrival_wakeups={} wake_queue_avg_ms={} "
             "wake_queue_max_ms={} bucket_upper_ms=2,8,16,33,inf "

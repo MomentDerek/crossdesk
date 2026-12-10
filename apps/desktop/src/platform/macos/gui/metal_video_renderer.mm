@@ -1618,6 +1618,8 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
     const bool visible_at_submit = window != nil && window.isVisible &&
         !window.isMiniaturized && !impl_->video_view.isHiddenOrHasHiddenAncestor &&
         (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    timing.MarkStage(VideoFrameStage::committed, VideoLatencyFrame::Clock::now(),
+                     drawable_wait_ms);
     std::shared_ptr<SharedFrameState> completion_frames = impl_->frames;
     [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
       completion_frames->CompleteFrame(slot_index, sequence);
@@ -1653,8 +1655,6 @@ MacMetalVideoRenderer::RenderOutcome MacMetalVideoRenderer::DrawFrame(
       }
     }];
     [command_buffer presentDrawable:drawable];
-    timing.MarkStage(VideoFrameStage::committed, VideoLatencyFrame::Clock::now(),
-                     drawable_wait_ms);
     [command_buffer commit];
     impl_->rendered_stream.assign(remote_id);
     impl_->rendered_content_generation = content_generation;

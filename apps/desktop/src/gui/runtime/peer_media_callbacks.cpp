@@ -8,9 +8,11 @@
 #include <mutex>
 #include <string_view>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nv12_scaler.h"
+#include "rd_log.h"
 #include "platform/video_renderer.h"
 #include "runtime/gui_runtime.h"
 #include "runtime/peer_event_handler.h"
@@ -19,6 +21,22 @@ namespace crossdesk {
 namespace {
 
 constexpr auto kBackgroundSnapshotInterval = std::chrono::seconds(1);
+
+template <typename Fn>
+class ScopedExit {
+ public:
+  explicit ScopedExit(Fn fn) : fn_(std::move(fn)) {}
+  ~ScopedExit() {
+    try {
+      fn_();
+    } catch (...) {
+      // Preview conversion must never escape the native media callback.
+    }
+  }
+
+ private:
+  Fn fn_;
+};
 
 const MiniRtcNativeVideoFrame* GetNativeVideoFrame(const MiniRtcVideoFrame* frame) {
   if (!frame || !frame->native_frame) {
@@ -58,6 +76,59 @@ void PeerEventHandler::OnReceiveVideoBuffer(
     // Pair the clocks before preview conversion so its cost is included.
     const auto local_now_us = MiniRtcGetSystemTimeMicros(
         handler->IsDirect() ? handler->DirectPeer() : props->peer_);
+    if (local_now_us > 0) {
+      // Decoder callbacks may run on multiple threads. Keep one aggregate per
+      // callback thread and report capture-to-complete, decode and handoff
+      // separately so network recovery is not confused with UI presentation.
+      thread_local int64_t last_stage_log_us = 0;
+      thread_local uint64_t stage_frames = 0;
+      thread_local int64_t complete_total_us = 0;
+      thread_local int64_t complete_max_us = 0;
+      thread_local int64_t decode_total_us = 0;
+      thread_local int64_t decode_max_us = 0;
+      thread_local int64_t handoff_total_us = 0;
+      thread_local int64_t handoff_max_us = 0;
+      const int64_t captured_us =
+          static_cast<int64_t>(video_frame->captured_timestamp);
+      const int64_t received_us =
+          static_cast<int64_t>(video_frame->received_timestamp);
+      const int64_t decoded_us =
+          static_cast<int64_t>(video_frame->decoded_timestamp);
+      const int64_t complete_us = received_us - captured_us;
+      const int64_t decode_us = decoded_us - received_us;
+      const int64_t handoff_us = local_now_us - decoded_us;
+      if (captured_us > 0 && received_us >= captured_us && decoded_us >= received_us &&
+          local_now_us >= decoded_us && complete_us <= 5'000'000 &&
+          decode_us <= 5'000'000 && handoff_us <= 5'000'000) {
+        ++stage_frames;
+        complete_total_us += complete_us;
+        complete_max_us = std::max(complete_max_us, complete_us);
+        decode_total_us += decode_us;
+        decode_max_us = std::max(decode_max_us, decode_us);
+        handoff_total_us += handoff_us;
+        handoff_max_us = std::max(handoff_max_us, handoff_us);
+      }
+      if (last_stage_log_us == 0) last_stage_log_us = local_now_us;
+      if (local_now_us - last_stage_log_us >= 1'000'000) {
+        if (stage_frames != 0) {
+          LOG_INFO("Video frame stages: remote={} frames={} "
+                   "capture_to_complete_avg_ms={} max={} "
+                   "complete_to_decode_avg_ms={} max={} "
+                   "decode_to_callback_avg_ms={} max={}",
+                   remote_id, stage_frames,
+                   complete_total_us / static_cast<int64_t>(stage_frames) / 1000,
+                   complete_max_us / 1000,
+                   decode_total_us / static_cast<int64_t>(stage_frames) / 1000,
+                   decode_max_us / 1000,
+                   handoff_total_us / static_cast<int64_t>(stage_frames) / 1000,
+                   handoff_max_us / 1000);
+        }
+        last_stage_log_us = local_now_us;
+        stage_frames = 0;
+        complete_total_us = decode_total_us = handoff_total_us = 0;
+        complete_max_us = decode_max_us = handoff_max_us = 0;
+      }
+    }
     const auto* received_native = GetNativeVideoFrame(video_frame);
     const auto width = received_native ? received_native->width : video_frame->width;
     const auto height = received_native ? received_native->height : video_frame->height;
@@ -73,55 +144,61 @@ void PeerEventHandler::OnReceiveVideoBuffer(
     // Multiple video streams may decode concurrently for the same session.
     // Serialize access to the shared conversion buffers. Visible previews
     // consume incoming frames at the negotiated interactive cadence.
-    std::unique_lock conversion_lock(props->gallery_conversion_mutex_,
-                                     std::defer_lock);
-    if (preview_width > 0) conversion_lock.lock();
-    if (conversion_lock.owns_lock()) {
-      const auto gallery_timing = props->gallery_video_latency_->Frame(
-          video_frame->captured_timestamp, local_now_us, timing_now);
-      const auto* native = GetNativeVideoFrame(video_frame);
-      const int w = native ? native->width : video_frame->width;
-      const int h = native ? native->height : video_frame->height;
-      if (w > 0 && h > 0 && w <= 16384 && h <= 16384 && !(w % 2) && !(h % 2)) {
-        const size_t bytes = static_cast<size_t>(w) * h * 3 / 2;
-        const uint8_t* data =
-            reinterpret_cast<const uint8_t*>(video_frame->data);
-        if (native) {
-          props->gallery_nv12_.resize(bytes);
-          data = native->copy_to_nv12(native->owner,
-                                      props->gallery_nv12_.data(), bytes) == 0
-                     ? props->gallery_nv12_.data()
-                     : nullptr;
-        } else if (video_frame->size < bytes)
-          data = nullptr;
-        if (data) {
-          const double scale = std::min(
-              {1.0, double(preview_width) / w, double(preview_width) / h});
-          const int dw = std::max(2, int(w * scale) & ~1);
-          const int dh = std::max(2, int(h * scale) & ~1);
-          auto& scaled = props->gallery_scaled_;
-          scaled.resize(static_cast<size_t>(dw) * dh * 3 / 2);
-          if (ScaleNv12ViaI420(data, w, data + w * h, w, w, h, scaled.data(),
-                               dw, scaled.data() + dw * dh, dw, dw, dh,
-                               libyuv::kFilterBilinear,
-                               &props->gallery_scratch_) == 0) {
-            auto rgba = std::make_shared<std::vector<unsigned char>>(
-                static_cast<size_t>(dw) * dh * 4);
-            if (libyuv::NV12ToABGR(scaled.data(), dw, scaled.data() + dw * dh,
-                                   dw, rgba->data(), dw * 4, dw, dh) == 0) {
-              std::lock_guard lock(props->gallery_frame_mutex_);
-              props->gallery_rgba_ = std::move(rgba);
-              props->gallery_width_ = dw;
-              props->gallery_height_ = dh;
-              props->gallery_frame_at_ = timing_now;
-              props->gallery_frame_timing_ = gallery_timing;
-              ++props->gallery_sequence_;
+    // The interactive frame must reach the renderer before thumbnail copy,
+    // scaling and conversion. Run this when the callback returns, after the
+    // main-frame submission path, rather than blocking it up front.
+    ScopedExit deferred_preview([&] {
+      std::unique_lock conversion_lock(props->gallery_conversion_mutex_,
+                                       std::defer_lock);
+      if (preview_width > 0)
+        conversion_lock.lock();
+      if (conversion_lock.owns_lock()) {
+        const auto gallery_timing = props->gallery_video_latency_->Frame(
+            video_frame->captured_timestamp, local_now_us, timing_now);
+        const auto *native = GetNativeVideoFrame(video_frame);
+        const int w = native ? native->width : video_frame->width;
+        const int h = native ? native->height : video_frame->height;
+        if (w > 0 && h > 0 && w <= 16384 && h <= 16384 && !(w % 2) &&
+            !(h % 2)) {
+          const size_t bytes = static_cast<size_t>(w) * h * 3 / 2;
+          const uint8_t *data =
+              reinterpret_cast<const uint8_t *>(video_frame->data);
+          if (native) {
+            props->gallery_nv12_.resize(bytes);
+            data = native->copy_to_nv12(native->owner,
+                                        props->gallery_nv12_.data(), bytes) == 0
+                       ? props->gallery_nv12_.data()
+                       : nullptr;
+          } else if (video_frame->size < bytes)
+            data = nullptr;
+          if (data) {
+            const double scale = std::min(
+                {1.0, double(preview_width) / w, double(preview_width) / h});
+            const int dw = std::max(2, int(w * scale) & ~1);
+            const int dh = std::max(2, int(h * scale) & ~1);
+            auto &scaled = props->gallery_scaled_;
+            scaled.resize(static_cast<size_t>(dw) * dh * 3 / 2);
+            if (ScaleNv12ViaI420(data, w, data + w * h, w, w, h, scaled.data(),
+                                 dw, scaled.data() + dw * dh, dw, dw, dh,
+                                 libyuv::kFilterBilinear,
+                                 &props->gallery_scratch_) == 0) {
+              auto rgba = std::make_shared<std::vector<unsigned char>>(
+                  static_cast<size_t>(dw) * dh * 4);
+              if (libyuv::NV12ToABGR(scaled.data(), dw, scaled.data() + dw * dh,
+                                     dw, rgba->data(), dw * 4, dw, dh) == 0) {
+                std::lock_guard lock(props->gallery_frame_mutex_);
+                props->gallery_rgba_ = std::move(rgba);
+                props->gallery_width_ = dw;
+                props->gallery_height_ = dh;
+                props->gallery_frame_at_ = timing_now;
+                props->gallery_frame_timing_ = gallery_timing;
+                ++props->gallery_sequence_;
+              }
             }
           }
         }
       }
-    }
-    if (conversion_lock.owns_lock()) conversion_lock.unlock();
+    });
     // A wall-only session does not need a second full-resolution CPU buffer.
     if (props->wall_managed_ && !props->stream_window_open_) {
       {

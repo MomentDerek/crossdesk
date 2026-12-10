@@ -42,6 +42,7 @@ struct VideoLatencyFrame {
   Clock::time_point capture_time{};
   bool capture_valid = true;
   Clock::time_point received_time{};
+  mutable Clock::time_point committed_time{};
   void MarkPresented(Clock::time_point now = Clock::now()) const;
   // GPU completion/submission are estimates: neither confirms screen display.
   void MarkEstimated(Clock::time_point now = Clock::now()) const;
@@ -69,6 +70,8 @@ class VideoLatencyStats
     double average_ms;
     size_t samples;
     bool estimated;
+    double callback_to_present_ms = 0;
+    double commit_to_present_ms = 0;
   };
 
   // Intervals between observed distinct render endpoints, not an assertion
@@ -196,6 +199,7 @@ class VideoLatencyStats
 
   void RecordStage(const VideoLatencyFrame& frame, VideoFrameStage stage,
                    Clock::time_point now, double drawable_wait_ms = 0) {
+    if (stage == VideoFrameStage::committed) frame.committed_time = now;
     std::lock_guard lock(mutex_);
     RecordStageLocked(frame, stage, now, drawable_wait_ms);
   }
@@ -272,6 +276,17 @@ class VideoLatencyStats
         gap.last_time = now;
       }
     }
+    const double callback_to_present_ms =
+        frame.received_time != Clock::time_point{} && now >= frame.received_time
+            ? std::chrono::duration<double, std::milli>(
+                  now - frame.received_time).count()
+            : -1;
+    const double commit_to_present_ms =
+        frame.committed_time != Clock::time_point{} &&
+                now >= frame.committed_time
+            ? std::chrono::duration<double, std::milli>(
+                  now - frame.committed_time).count()
+            : -1;
     if (!frame.capture_valid || ms < 0 || ms > 5000) return;
     if (frame.id <= last_id_) {
       // A presentation callback can arrive after GPU completion, including
@@ -283,10 +298,12 @@ class VideoLatencyStats
           samples_.begin(), samples_.end(),
           [&](const Sample& value) { return value.id == frame.id; });
       if (sample == samples_.end() || !sample->estimated) return;
-      *sample = {frame.id, now, ms, false};
+      *sample = {frame.id, now, ms, false, callback_to_present_ms,
+                 commit_to_present_ms};
     } else {
       last_id_ = frame.id;
-      samples_.push_back({frame.id, now, ms, estimated});
+      samples_.push_back({frame.id, now, ms, estimated, callback_to_present_ms,
+                          commit_to_present_ms});
     }
     Prune(now);
   }
@@ -297,20 +314,33 @@ class VideoLatencyStats
     if (samples_.empty()) return std::nullopt;
     double presented_sum = 0;
     double estimated_sum = 0;
+    double callback_present_sum = 0;
+    double commit_present_sum = 0;
     size_t presented_count = 0;
+    size_t commit_present_count = 0;
     for (const auto& sample : samples_) {
       if (sample.estimated) {
         estimated_sum += sample.ms;
       } else {
         presented_sum += sample.ms;
         ++presented_count;
+        if (sample.callback_to_present_ms >= 0)
+          callback_present_sum += sample.callback_to_present_ms;
+        if (sample.commit_to_present_ms >= 0) {
+          commit_present_sum += sample.commit_to_present_ms;
+          ++commit_present_count;
+        }
       }
     }
     // Prefer actual presentations in the rolling window. Do not mix GPU and
     // screen endpoints, or let the newest not-yet-presented frame force an
     // otherwise precise measurement to be labelled approximate.
     if (presented_count != 0)
-      return Snapshot{presented_sum / presented_count, presented_count, false};
+      return Snapshot{presented_sum / presented_count, presented_count, false,
+                      callback_present_sum / presented_count,
+                      commit_present_count
+                          ? commit_present_sum / commit_present_count
+                          : 0};
     return Snapshot{estimated_sum / samples_.size(), samples_.size(), true};
   }
 
@@ -430,6 +460,8 @@ class VideoLatencyStats
     Clock::time_point time;
     double ms;
     bool estimated;
+    double callback_to_present_ms = -1;
+    double commit_to_present_ms = -1;
   };
   struct FrameGapState {
     uint64_t last_id = 0;

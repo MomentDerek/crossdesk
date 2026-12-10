@@ -2,6 +2,11 @@
 
 #include <Windows.Graphics.Capture.Interop.h>
 #include <winrt/Windows.Security.Authorization.AppCapabilityAccess.h>
+#include <wtsapi32.h>
+
+#ifdef _MSC_VER
+#pragma comment(lib, "Wtsapi32.lib")
+#endif
 
 #include <string>
 #include <utility>
@@ -13,6 +18,36 @@
 namespace crossdesk {
 
 namespace {
+class InteractiveUserImpersonation {
+ public:
+  InteractiveUserImpersonation() {
+    DWORD session_id = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session_id)) return;
+    if (!WTSQueryUserToken(session_id, &token_)) {
+      LOG_DEBUG("WGC: no interactive user token for session={}, error={}",
+                session_id, GetLastError());
+      return;
+    }
+    if (!ImpersonateLoggedOnUser(token_)) {
+      LOG_WARN("WGC: failed to impersonate interactive user, error={}",
+               GetLastError());
+      CloseHandle(token_);
+      token_ = nullptr;
+      return;
+    }
+    impersonated_ = true;
+    LOG_INFO("WGC: impersonating interactive user for session={}", session_id);
+  }
+  ~InteractiveUserImpersonation() {
+    if (impersonated_) RevertToSelf();
+    if (token_) CloseHandle(token_);
+  }
+
+ private:
+  HANDLE token_ = nullptr;
+  bool impersonated_ = false;
+};
+
 void ApplyCaptureBorderPreference(
     const winrt::Windows::Graphics::Capture::GraphicsCaptureSession& session) {
 #ifdef ____x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession3_INTERFACE_DEFINED__
@@ -196,6 +231,7 @@ WgcSessionImpl::CapturePixelFormat() const {
 }
 
 int WgcSessionImpl::StartCaptureLocked(bool show_cursor) {
+  InteractiveUserImpersonation interactive_user;
   if (!is_initialized_) {
     LOG_ERROR("AE_NEED_INIT");
     return 4;
@@ -536,6 +572,7 @@ void WgcSessionImpl::RecoverClosedItemLocked() {
 
 int WgcSessionImpl::InitializeLocked() {
   if (is_initialized_) return 0;
+  InteractiveUserImpersonation interactive_user;
 
   d3d11_texture_mapped_ = nullptr;
   d3d11_device_context_ = nullptr;

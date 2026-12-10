@@ -279,6 +279,13 @@ bool GuiRuntime::SetGuiAutostart(bool enabled, std::string& error) {
 }
 
 bool GuiRuntime::AttachExistingGuiIdentity(bool interactive, std::string& error) {
+  wchar_t force_standalone[2] = {};
+  if (GetEnvironmentVariableW(L"CROSSDESK_FORCE_STANDALONE", force_standalone,
+                               sizeof(force_standalone) / sizeof(wchar_t)) > 0 &&
+      force_standalone[0] == L'1') {
+    LOG_WARN("GUI: forcing standalone peer for capture diagnostics");
+    return true;
+  }
   const auto cache = path_manager_->GetCachePath();
   const auto trusted = path_manager_->GetConfigPath() / "trusted-devices";
   std::unique_ptr<SharedHostIdentity> identity;
